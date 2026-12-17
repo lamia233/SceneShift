@@ -182,7 +182,7 @@ Install the following before running SceneShift:
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/SceneShift.git
+git clone https://github.com/lamia233/SceneShift.git
 
 cd SceneShift
 ```
