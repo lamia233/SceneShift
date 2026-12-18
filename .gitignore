@@ -1,0 +1,43 @@
+# Environment files
+.env
+.env.local
+backend/.env
+frontend/.env
+frontend/.env.local
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+backend/.venv/
+.venv/
+.pytest_cache/
+
+# Node / Frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+*.log
+
+# OS / Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Additional secrets and local files
+.env.*
+!.env.example
+backend/.env.*
+!backend/.env.example
+frontend/.env.*
+!frontend/.env.example
+
+# Build and temporary files
+coverage/
+.coverage
+dist/
+build/
+*.tmp
+*.bak

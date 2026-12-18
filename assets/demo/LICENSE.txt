@@ -1,0 +1,7 @@
+Demo Photograph Attribution
+===========================
+
+File: cafe-scene.jpg
+Source: Unsplash (https://unsplash.com/photos/cafe-interior-1554118811-1e0d58224f24)
+License: Unsplash License (https://unsplash.com/license)
+Permitted Use: Free to use for commercial and non-commercial purposes without permission.

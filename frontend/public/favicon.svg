@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <radialGradient id="bgGlow" cx="50%" cy="50%" r="55%">
+      <stop offset="0%" stop-color="#8B7CFF" stop-opacity="0.42" />
+      <stop offset="55%" stop-color="#111722" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#090B10" stop-opacity="1" />
+    </radialGradient>
+    <linearGradient id="accentGrad" x1="12" y1="12" x2="52" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8B7CFF" />
+      <stop offset="100%" stop-color="#48D9D0" />
+    </linearGradient>
+    <radialGradient id="sparkGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#E8E7FF" stop-opacity="1" />
+      <stop offset="60%" stop-color="#8B7CFF" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#8B7CFF" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <!-- Dark cinematic background -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#bgGlow)" stroke="#8B7CFF" stroke-opacity="0.35" stroke-width="2" />
+
+  <!-- Subtle camera/scene viewfinder corners -->
+  <path d="M15 23V17C15 15.8954 15.8954 15 17 15H23" stroke="url(#accentGrad)" stroke-width="3" stroke-linecap="round" />
+  <path d="M41 15H47C48.1046 15 49 15.8954 49 17V23" stroke="url(#accentGrad)" stroke-width="3" stroke-linecap="round" />
+  <path d="M49 41V47C49 48.1046 48.1046 49 47 49H41" stroke="url(#accentGrad)" stroke-width="3" stroke-linecap="round" />
+  <path d="M23 49H17C15.8954 49 15 48.1046 15 47V41" stroke="url(#accentGrad)" stroke-width="3" stroke-linecap="round" />
+
+  <!-- Living object hotspot ring -->
+  <circle cx="32" cy="32" r="11" fill="url(#sparkGlow)" fill-opacity="0.35" stroke="#48D9D0" stroke-opacity="0.7" stroke-width="1.5" />
+
+  <!-- Central AI spark -->
+  <path d="M32 20L34.7 29.3L44 32L34.7 34.7L32 44L29.3 34.7L20 32L29.3 29.3L32 20Z" fill="#E8E7FF" />
+  <circle cx="32" cy="32" r="2.6" fill="#48D9D0" />
+</svg>
