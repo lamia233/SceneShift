@@ -85,8 +85,9 @@ export function UploadWorkspace({
             <div className="text-xs leading-relaxed text-amber-100">
               <strong className="font-semibold">Live AI key not configured yet.</strong> Add{' '}
               <code className="rounded bg-black/30 px-1 py-0.5">AI_API_KEY</code> in{' '}
-              <code className="rounded bg-black/30 px-1 py-0.5">backend/.env</code> to analyze custom photos, or
-              explore the built-in interactive demo right now.
+              <code className="rounded bg-black/30 px-1 py-0.5">.env</code> (project root or{' '}
+              <code className="rounded bg-black/30 px-1 py-0.5">backend/.env</code>) or your Vercel
+              environment variables to analyze custom photos, or explore the built-in interactive demo right now.
             </div>
             <div className="flex shrink-0 items-center gap-2">
               <button

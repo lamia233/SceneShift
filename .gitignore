@@ -35,9 +35,11 @@ frontend/.env.*
 !frontend/.env.example
 
 # Build and temporary files
+.vercel/
 coverage/
 .coverage
 dist/
 build/
 *.tmp
 *.bak
+.vercel

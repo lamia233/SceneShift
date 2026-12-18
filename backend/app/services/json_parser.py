@@ -152,7 +152,36 @@ def _require_finite_float(raw_pos: dict[str, Any], key: str) -> float:
     return num
 
 
-def normalize_bounding_box(raw_pos: Any) -> BoundingBox:
+def _detect_scene_coordinate_scale(raw_objects: list[Any]) -> float:
+    """Detect whether a scene's objects use 0..1, 0..100, or Gemini's native 0..1000 scale."""
+    scene_max = 0.0
+    for item in raw_objects:
+        if not isinstance(item, dict):
+            continue
+        pos = item.get("position")
+        if not isinstance(pos, dict):
+            continue
+        for key in ("x", "y", "width", "height"):
+            val = pos.get(key)
+            if val is None or isinstance(val, bool):
+                continue
+            try:
+                num = float(val)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(num) and num > scene_max:
+                scene_max = num
+
+    if scene_max <= 1.0:
+        return 1.0
+    if scene_max <= 100.0:
+        return 100.0
+    if scene_max <= 1000.0:
+        return 1000.0
+    return 0.0  # Out of bounds; normalize_bounding_box will raise
+
+
+def normalize_bounding_box(raw_pos: Any, scale: float | None = None) -> BoundingBox:
     if not isinstance(raw_pos, dict):
         raise ValueError("Object position must be an object with x, y, width, height.")
 
@@ -165,12 +194,24 @@ def normalize_bounding_box(raw_pos: Any) -> BoundingBox:
         raise ValueError("Bounding box coordinates must be non-negative with positive width and height.")
 
     max_val = max(x, y, w, h)
-    if max_val > 100.0:
-        raise ValueError("Bounding box coordinates exceed valid normalized/percentage bounds.")
+    if max_val > 1000.0:
+        raise ValueError("Bounding box coordinates exceed valid normalized (0..1), percentage (0..100), or 0..1000 bounds.")
 
-    # Support percentage coordinates (0..100) if a model returns them
-    if max_val > 1.0:
-        x, y, w, h = x / 100.0, y / 100.0, w / 100.0, h / 100.0
+    effective_scale = scale
+    if effective_scale is None or effective_scale <= 0.0:
+        if max_val <= 1.0:
+            effective_scale = 1.0
+        elif max_val <= 100.0:
+            effective_scale = 100.0
+        else:
+            effective_scale = 1000.0
+
+    # Reject mixed-scale corruption (e.g., width=150 mixed with fractional 0.2 height)
+    if effective_scale == 1000.0 and (w < 1.0 or h < 1.0):
+        raise ValueError("Bounding box coordinates mix incompatible scales.")
+
+    if effective_scale > 1.0:
+        x, y, w, h = x / effective_scale, y / effective_scale, w / effective_scale, h / effective_scale
 
     if x >= 1.0 or y >= 1.0:
         raise ValueError("Bounding box origin (x, y) must be inside [0, 1).")
@@ -200,6 +241,7 @@ def parse_scene_analysis(raw_text: str) -> tuple[str, str, list[DetectedObject]]
     if not isinstance(raw_objects, list) or not raw_objects:
         raise ValueError("AI response is missing a non-empty 'objects' list.")
 
+    scene_scale = _detect_scene_coordinate_scale(raw_objects)
     seen_ids: set[str] = set()
     validated_objects: list[DetectedObject] = []
 
@@ -215,7 +257,7 @@ def parse_scene_analysis(raw_text: str) -> tuple[str, str, list[DetectedObject]]
         seen_ids.add(obj_id)
 
         try:
-            bbox = normalize_bounding_box(item.get("position"))
+            bbox = normalize_bounding_box(item.get("position"), scale=scene_scale)
         except ValueError as exc:
             raise ValueError(f"Object '{name}' has invalid coordinates: {exc}") from exc
 

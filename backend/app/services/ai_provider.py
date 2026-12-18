@@ -2,6 +2,7 @@ import asyncio
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import logging
+import os
 import random
 import time
 from typing import Any, Optional
@@ -32,7 +33,8 @@ class AIProviderClient:
     def _ensure_configured(self) -> None:
         if not self.settings.is_ai_configured:
             raise AIProviderError(
-                "No AI API key is configured. Add AI_API_KEY in backend/.env to enable live AI analysis.",
+                "No AI API key is configured. Add AI_API_KEY in .env (project root or backend/.env) "
+                "or in your deployment environment variables (e.g. Vercel) to enable live AI analysis.",
                 status_code=503,
             )
 
@@ -132,24 +134,50 @@ class AIProviderClient:
         jitter = random.uniform(0.0, base_delay * 0.25)
         return base_delay + jitter
 
+    def _serverless_deadline(self) -> Optional[float]:
+        """Cap total wall-clock time on Vercel serverless functions before the 60s platform kill."""
+        if os.getenv("VERCEL"):
+            budget = max(15.0, min(float(self.settings.ai_timeout_seconds), 52.0))
+            return time.monotonic() + budget
+        return None
+
     async def _post_json(
         self,
         url: str,
         headers: dict[str, str],
         payload: dict[str, Any],
         operation: str = "request",
+        model_override: Optional[str] = None,
+        max_attempts: int = MAX_RETRY_ATTEMPTS,
+        deadline: Optional[float] = None,
     ) -> dict[str, Any]:
         provider = self.settings.ai_provider
-        model = self.settings.resolved_model
-        timeout = self.build_timeout()
+        model = model_override or self.settings.resolved_model
+        base_timeout = self.build_timeout()
 
-        for attempt in range(1, MAX_RETRY_ATTEMPTS + 1):
+        for attempt in range(1, max_attempts + 1):
+            timeout = base_timeout
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 2.0:
+                    raise AIProviderError(
+                        f"The {provider} service timed out before completing the request. Please retry.",
+                        status_code=504,
+                    )
+                read_limit = min(float(base_timeout.read or self.settings.ai_timeout_seconds), remaining)
+                timeout = httpx.Timeout(
+                    connect=min(float(base_timeout.connect or 15.0), read_limit),
+                    read=read_limit,
+                    write=min(float(base_timeout.write or 30.0), read_limit),
+                    pool=min(float(base_timeout.pool or 15.0), read_limit),
+                )
+
             start = time.monotonic()
             logger.info(
                 "AI %s attempt %d/%d started | provider=%s model=%s read_timeout=%.0fs connect_timeout=%.0fs",
                 operation,
                 attempt,
-                MAX_RETRY_ATTEMPTS,
+                max_attempts,
                 provider,
                 model,
                 timeout.read or 0.0,
@@ -188,7 +216,7 @@ class AIProviderClient:
                     msg = (
                         f"The {provider} model ({model}) timed out after {elapsed:.1f}s "
                         f"(limit: {int(timeout.read or self.settings.ai_timeout_seconds)}s). "
-                        "Verify your configured model name in backend/.env or retry."
+                        "Verify your configured model name in .env or deployment environment variables, or retry."
                     )
                 raise AIProviderError(msg, status_code=504) from exc
             except httpx.RequestError as exc:
@@ -249,14 +277,14 @@ class AIProviderClient:
                 or "permission_denied" in combined
             ):
                 raise AIProviderError(
-                    f"Invalid or unauthorized API key for {provider}. Check AI_API_KEY in backend/.env.",
+                    f"Invalid or unauthorized API key for {provider}. Check AI_API_KEY in .env or deployment environment variables.",
                     status_code=401,
                 )
 
             if resp.status_code == 404 or "not_found" in combined or "is not found" in combined:
                 raise AIProviderError(
                     f"Configured {provider} model '{model}' was not found or is unsupported. "
-                    "Check AI_MODEL in backend/.env.",
+                    "Check AI_MODEL in .env or deployment environment variables.",
                     status_code=404,
                 )
 
@@ -267,38 +295,47 @@ class AIProviderClient:
                     status_code=502,
                 )
 
-            # Retry transient provider errors (HTTP 503, 429, and transient 5xx) up to MAX_RETRY_ATTEMPTS
+            # Retry transient provider errors (HTTP 503, 429, and transient 5xx) up to max_attempts
             if resp.status_code in RETRYABLE_STATUS_CODES:
-                if attempt < MAX_RETRY_ATTEMPTS:
+                if attempt < max_attempts:
                     delay = self._compute_retry_delay(attempt - 1, resp)
-                    logger.warning(
-                        "AI %s transient error | provider=%s model=%s status=%d attempt=%d/%d retrying_in=%.2fs",
-                        operation,
-                        provider,
-                        model,
-                        resp.status_code,
-                        attempt,
-                        MAX_RETRY_ATTEMPTS,
-                        delay,
-                    )
-                    await asyncio.sleep(delay)
-                    continue
+                    if deadline is not None and (deadline - time.monotonic()) <= delay + 8.0:
+                        logger.warning(
+                            "AI %s skipping retry sleep (%.2fs) to preserve serverless deadline | model=%s status=%d",
+                            operation,
+                            delay,
+                            model,
+                            resp.status_code,
+                        )
+                    else:
+                        logger.warning(
+                            "AI %s transient error | provider=%s model=%s status=%d attempt=%d/%d retrying_in=%.2fs",
+                            operation,
+                            provider,
+                            model,
+                            resp.status_code,
+                            attempt,
+                            max_attempts,
+                            delay,
+                        )
+                        await asyncio.sleep(delay)
+                        continue
 
                 if resp.status_code == 429 or "resource_exhausted" in combined or "quota" in combined:
                     raise AIProviderError(
-                        f"{provider} rate limit or quota exceeded after {MAX_RETRY_ATTEMPTS} attempts. "
+                        f"{provider} rate limit or quota exceeded after {max_attempts} attempts. "
                         "Please wait a moment and click Retry Analysis.",
                         status_code=429,
                     )
                 if resp.status_code == 503:
                     raise AIProviderError(
-                        f"{provider} service ({model}) is temporarily overloaded (503) after {MAX_RETRY_ATTEMPTS} attempts. "
+                        f"{provider} service ({model}) is temporarily overloaded (503) after {max_attempts} attempts. "
                         "Your photograph is preserved—please click Retry Analysis.",
                         status_code=503,
                     )
                 detail = err_msg or f"HTTP {resp.status_code}"
                 raise AIProviderError(
-                    f"AI provider ({provider}) returned a transient error ({resp.status_code}) after {MAX_RETRY_ATTEMPTS} attempts: {detail}",
+                    f"AI provider ({provider}) returned a transient error ({resp.status_code}) after {max_attempts} attempts: {detail}",
                     status_code=502,
                 )
 
@@ -408,9 +445,9 @@ class AIProviderClient:
 
     # ---------------- Google Gemini ----------------
 
-    def _gemini_url(self) -> str:
-        model = self.settings.resolved_model
-        return f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    def _gemini_url(self, model: Optional[str] = None) -> str:
+        target = model or self.settings.resolved_model
+        return f"https://generativelanguage.googleapis.com/v1beta/models/{target}:generateContent"
 
     def _gemini_headers(self) -> dict[str, str]:
         # Pass the API key via header (not URL query string) so it can never leak into URLs or logs.
@@ -427,23 +464,24 @@ class AIProviderClient:
             return False
         return any(tag in m for tag in ("gemini-2.5", "gemini-3"))
 
-    async def _gemini_vision(
+    def _build_gemini_vision_payload(
         self,
+        model: str,
         system_prompt: str,
         user_prompt: str,
         image_base64: str,
         mime_type: str,
-    ) -> str:
+    ) -> dict[str, Any]:
         gen_cfg: dict[str, Any] = {
             "temperature": 0.2,
             "maxOutputTokens": 4096,
             "responseMimeType": "application/json",
             "responseSchema": GEMINI_SCENE_RESPONSE_SCHEMA,
         }
-        if self._supports_thinking_budget(self.settings.resolved_model):
+        if self._supports_thinking_budget(model):
             gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
 
-        payload = {
+        return {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [
                 {
@@ -456,13 +494,81 @@ class AIProviderClient:
             ],
             "generationConfig": gen_cfg,
         }
-        data = await self._post_json(
-            self._gemini_url(),
-            self._gemini_headers(),
-            payload,
-            operation="vision_analyze",
-        )
-        return self._extract_gemini_text(data)
+
+    async def _gemini_vision(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        image_base64: str,
+        mime_type: str,
+    ) -> str:
+        primary = self.settings.resolved_model
+        deadline = self._serverless_deadline()
+        payload = self._build_gemini_vision_payload(primary, system_prompt, user_prompt, image_base64, mime_type)
+        try:
+            data = await self._post_json(
+                self._gemini_url(primary),
+                self._gemini_headers(),
+                payload,
+                operation="vision_analyze",
+                model_override=primary,
+                deadline=deadline,
+            )
+            return self._extract_gemini_text(data)
+        except AIProviderError as exc:
+            fallbacks = self.settings.fallback_models
+            if exc.status_code not in (503, 504) or not fallbacks:
+                raise
+            last_exc: AIProviderError = exc
+            for fallback in fallbacks:
+                if deadline is not None and (deadline - time.monotonic()) <= 6.0:
+                    break
+                logger.warning(
+                    "AI vision_analyze primary model=%s unavailable (%d); attempting fallback model=%s",
+                    primary,
+                    last_exc.status_code,
+                    fallback,
+                )
+                fb_payload = self._build_gemini_vision_payload(
+                    fallback, system_prompt, user_prompt, image_base64, mime_type
+                )
+                try:
+                    data = await self._post_json(
+                        self._gemini_url(fallback),
+                        self._gemini_headers(),
+                        fb_payload,
+                        operation="vision_analyze_fallback",
+                        model_override=fallback,
+                        max_attempts=1,
+                        deadline=deadline,
+                    )
+                    return self._extract_gemini_text(data)
+                except AIProviderError as fb_exc:
+                    last_exc = fb_exc
+                    if fb_exc.status_code not in (503, 504):
+                        raise
+            raise last_exc
+
+    def _build_gemini_chat_payload(
+        self,
+        model: str,
+        system_prompt: str,
+        contents: list[dict[str, Any]],
+        expect_json: bool,
+    ) -> dict[str, Any]:
+        gen_cfg: dict[str, Any] = {
+            "temperature": 0.7 if not expect_json else 0.6,
+            "maxOutputTokens": 2048 if expect_json else 1024,
+        }
+        if expect_json:
+            gen_cfg["responseMimeType"] = "application/json"
+        if self._supports_thinking_budget(model):
+            gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+        return {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": contents,
+            "generationConfig": gen_cfg,
+        }
 
     async def _gemini_chat(
         self,
@@ -485,27 +591,52 @@ class AIProviderClient:
 
         contents.append({"role": "user", "parts": user_parts})
 
-        gen_cfg: dict[str, Any] = {
-            "temperature": 0.7 if not expect_json else 0.6,
-            "maxOutputTokens": 2048 if expect_json else 1024,
-        }
-        if expect_json:
-            gen_cfg["responseMimeType"] = "application/json"
-        if self._supports_thinking_budget(self.settings.resolved_model):
-            gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
-
-        payload = {
-            "systemInstruction": {"parts": [{"text": system_prompt}]},
-            "contents": contents,
-            "generationConfig": gen_cfg,
-        }
-        data = await self._post_json(
-            self._gemini_url(),
-            self._gemini_headers(),
-            payload,
-            operation="chat_json" if expect_json else "chat",
-        )
-        return self._extract_gemini_text(data)
+        primary = self.settings.resolved_model
+        deadline = self._serverless_deadline()
+        operation = "chat_json" if expect_json else "chat"
+        payload = self._build_gemini_chat_payload(primary, system_prompt, contents, expect_json)
+        try:
+            data = await self._post_json(
+                self._gemini_url(primary),
+                self._gemini_headers(),
+                payload,
+                operation=operation,
+                model_override=primary,
+                deadline=deadline,
+            )
+            return self._extract_gemini_text(data)
+        except AIProviderError as exc:
+            fallbacks = self.settings.fallback_models
+            if exc.status_code not in (503, 504) or not fallbacks:
+                raise
+            last_exc: AIProviderError = exc
+            for fallback in fallbacks:
+                if deadline is not None and (deadline - time.monotonic()) <= 6.0:
+                    break
+                logger.warning(
+                    "AI %s primary model=%s unavailable (%d); attempting fallback model=%s",
+                    operation,
+                    primary,
+                    last_exc.status_code,
+                    fallback,
+                )
+                fb_payload = self._build_gemini_chat_payload(fallback, system_prompt, contents, expect_json)
+                try:
+                    data = await self._post_json(
+                        self._gemini_url(fallback),
+                        self._gemini_headers(),
+                        fb_payload,
+                        operation=f"{operation}_fallback",
+                        model_override=fallback,
+                        max_attempts=1,
+                        deadline=deadline,
+                    )
+                    return self._extract_gemini_text(data)
+                except AIProviderError as fb_exc:
+                    last_exc = fb_exc
+                    if fb_exc.status_code not in (503, 504):
+                        raise
+            raise last_exc
 
     @staticmethod
     def _extract_gemini_text(data: dict[str, Any]) -> str:

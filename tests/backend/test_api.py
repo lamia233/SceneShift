@@ -336,7 +336,13 @@ def test_ai_provider_handles_read_timeout_and_logs_without_secrets(monkeypatch, 
         raise httpx.ReadTimeout("timed out", request=httpx.Request("POST", url))
 
     monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
-    settings = Settings(ai_provider="gemini", ai_api_key="super-secret-gemini-key", ai_model="gemini-2.0-flash", ai_timeout_seconds=180)
+    settings = Settings(
+        ai_provider="gemini",
+        ai_api_key="super-secret-gemini-key",
+        ai_model="gemini-2.0-flash",
+        ai_fallback_model="",
+        ai_timeout_seconds=180,
+    )
     client = AIProviderClient(settings)
 
     with caplog.at_level(logging.INFO, logger="sceneshift.ai"):
@@ -643,7 +649,15 @@ def test_retry_exhausted_on_503_raises_after_three_attempts(monkeypatch):
     monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
     monkeypatch.setattr(asyncio, "sleep", fake_sleep)
 
-    client = AIProviderClient(Settings(ai_provider="gemini", ai_api_key="test-key", ai_model="gemini-3.5-flash-lite", ai_timeout_seconds=60))
+    client = AIProviderClient(
+        Settings(
+            ai_provider="gemini",
+            ai_api_key="test-key",
+            ai_model="gemini-3.5-flash-lite",
+            ai_fallback_model="",
+            ai_timeout_seconds=60,
+        )
+    )
     with pytest.raises(AIProviderError) as exc_info:
         asyncio.run(client.complete_vision_json("sys", "usr", "AAAA", "image/jpeg"))
 
@@ -728,3 +742,169 @@ def test_retry_respects_retry_after_header(monkeypatch):
     assert calls["count"] == 2
     assert len(sleeps) == 1
     assert 7.0 <= sleeps[0] <= 7.5
+
+
+def test_gemini_503_overload_falls_back_to_alternate_model(monkeypatch):
+    import asyncio
+    import httpx
+    from app.config.settings import Settings
+    from app.services.ai_provider import AIProviderClient
+
+    seen_urls: list[str] = []
+
+    async def fake_post(self, url, headers=None, json=None):
+        seen_urls.append(url)
+        req = httpx.Request("POST", url)
+        if "gemini-3.5-flash-lite" in url:
+            return httpx.Response(503, json={"error": {"status": "UNAVAILABLE", "message": "Overloaded"}}, request=req)
+        assert json["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+        return httpx.Response(
+            200,
+            json={"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": '{"scene_description":"fallback ok","objects":[]}'}]}}]},
+            request=req,
+        )
+
+    async def fake_sleep(_delay):
+        return None
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+    client = AIProviderClient(
+        Settings(
+            ai_provider="gemini",
+            ai_api_key="test-key",
+            ai_model="gemini-3.5-flash-lite",
+            ai_fallback_model="gemini-3.8-flash",
+            ai_timeout_seconds=60,
+        )
+    )
+    result = asyncio.run(client.complete_vision_json("sys", "usr", "AAAA", "image/jpeg"))
+    assert "fallback ok" in result
+    assert len(seen_urls) == 4
+    assert all("gemini-3.5-flash-lite" in u for u in seen_urls[:3])
+    assert "gemini-3.8-flash" in seen_urls[3]
+
+
+def test_cors_allows_alternate_localhost_ports_on_503():
+    class Failing503Client:
+        async def complete_vision_json(self, **kwargs):
+            raise AIProviderError("gemini service is temporarily overloaded (503).", status_code=503)
+
+    app.dependency_overrides[get_ai_client] = lambda: Failing503Client()
+    client = TestClient(app)
+    res = client.post(
+        "/api/analyze",
+        headers={"Origin": "http://127.0.0.1:5174"},
+        files={"file": ("desk.jpg", make_test_jpeg(), "image/jpeg")},
+    )
+    assert res.status_code == 503
+    assert res.headers.get("access-control-allow-origin") == "http://127.0.0.1:5174"
+    assert "503" in res.json()["detail"]
+
+
+def test_settings_loads_root_env_and_backend_env_override(tmp_path, monkeypatch):
+    from app.config.settings import Settings
+
+    for key in ("AI_PROVIDER", "AI_API_KEY", "AI_MODEL"):
+        monkeypatch.delenv(key, raising=False)
+
+    root_env = tmp_path / ".env"
+    backend_dir = tmp_path / "backend"
+    backend_dir.mkdir()
+    backend_env = backend_dir / ".env"
+
+    root_env.write_text(
+        "AI_PROVIDER=gemini\nAI_API_KEY=root-key-123\nAI_MODEL=gemini-3.5-flash-lite\n",
+        encoding="utf-8",
+    )
+
+    loaded_from_root = Settings(_env_file=(str(root_env), str(backend_env)))
+    assert loaded_from_root.is_ai_configured is True
+    assert loaded_from_root.ai_provider == "gemini"
+    assert loaded_from_root.ai_api_key == "root-key-123"
+    assert loaded_from_root.resolved_model == "gemini-3.5-flash-lite"
+
+    backend_env.write_text("AI_API_KEY=backend-override-456\n", encoding="utf-8")
+    loaded_with_override = Settings(_env_file=(str(root_env), str(backend_env)))
+    assert loaded_with_override.ai_provider == "gemini"
+    assert loaded_with_override.ai_api_key == "backend-override-456"
+
+
+def test_parse_gemini_0_to_1000_coordinates_normalized_consistently():
+    from app.services.json_parser import parse_scene_analysis
+
+    raw = json.dumps(
+        {
+            "scene_description": "A cozy study desk with a laptop and lamp.",
+            "atmosphere": "Warm evening glow",
+            "objects": [
+                {
+                    "id": "obj_laptop",
+                    "name": "Laptop",
+                    "short_description": "Open laptop showing code.",
+                    "position": {"x": 410, "y": 150, "width": 220, "height": 300},
+                },
+                {
+                    "id": "obj_cat_lamp",
+                    "name": "Cat Lamp",
+                    "short_description": "Small glowing cat lamp on books.",
+                    "position": {"x": 60, "y": 80, "width": 90, "height": 95},
+                },
+            ],
+        }
+    )
+    _, _, objects = parse_scene_analysis(raw)
+    assert len(objects) == 2
+    assert objects[0].position.x == pytest.approx(0.41)
+    assert objects[0].position.y == pytest.approx(0.15)
+    assert objects[0].position.width == pytest.approx(0.22)
+    assert objects[0].position.height == pytest.approx(0.30)
+    # Small object in same scene must also be scaled by 1000 (not 100)
+    assert objects[1].position.x == pytest.approx(0.06)
+    assert objects[1].position.y == pytest.approx(0.08)
+    assert objects[1].position.width == pytest.approx(0.09)
+    assert objects[1].position.height == pytest.approx(0.095)
+
+
+def test_gemini_503_walks_fast_fallback_chain(monkeypatch):
+    import asyncio
+    import httpx
+    from app.config.settings import Settings
+    from app.services.ai_provider import AIProviderClient
+
+    seen_urls: list[str] = []
+
+    async def fake_post(self, url, headers=None, json=None):
+        seen_urls.append(url)
+        req = httpx.Request("POST", url)
+        if "gemini-2.5-flash-lite" in url:
+            assert "thinkingConfig" not in json["generationConfig"]
+            return httpx.Response(
+                200,
+                json={"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": '{"scene_description":"2.5 lite ok","objects":[]}'}]}}]},
+                request=req,
+            )
+        return httpx.Response(503, json={"error": {"status": "UNAVAILABLE", "message": "Overloaded"}}, request=req)
+
+    async def fake_sleep(_delay):
+        return None
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+    client = AIProviderClient(
+        Settings(
+            ai_provider="gemini",
+            ai_api_key="test-key",
+            ai_model="gemini-3.5-flash-lite",
+            ai_fallback_model="gemini-3.1-flash-lite,gemini-2.5-flash-lite",
+            ai_timeout_seconds=55,
+        )
+    )
+    result = asyncio.run(client.complete_vision_json("sys", "usr", "AAAA", "image/jpeg"))
+    assert "2.5 lite ok" in result
+    assert len(seen_urls) == 5
+    assert all("gemini-3.5-flash-lite" in u for u in seen_urls[:3])
+    assert "gemini-3.1-flash-lite" in seen_urls[3]
+    assert "gemini-2.5-flash-lite" in seen_urls[4]

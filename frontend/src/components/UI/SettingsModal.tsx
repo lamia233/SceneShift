@@ -91,8 +91,10 @@ export function SettingsModal({ open, health, onRefreshHealth, onClose }: Settin
                 </div>
                 <ol className="list-decimal space-y-2 pl-5 text-sm text-[#9399A8]">
                   <li>
-                    Copy <code className="rounded bg-white/10 px-1.5 py-0.5 text-[#E8E7FF]">backend/.env.example</code>{' '}
-                    to <code className="rounded bg-white/10 px-1.5 py-0.5 text-[#E8E7FF]">backend/.env</code>.
+                    Copy <code className="rounded bg-white/10 px-1.5 py-0.5 text-[#E8E7FF]">.env.example</code>{' '}
+                    to <code className="rounded bg-white/10 px-1.5 py-0.5 text-[#E8E7FF]">.env</code> in the
+                    project root (or <code className="rounded bg-white/10 px-1.5 py-0.5 text-[#E8E7FF]">backend/.env</code>).
+                    On Vercel, set these in Project Settings → Environment Variables.
                   </li>
                   <li>
                     Set <code className="rounded bg-white/10 px-1.5 py-0.5 text-[#E8E7FF]">AI_PROVIDER</code> to{' '}
@@ -100,19 +102,19 @@ export function SettingsModal({ open, health, onRefreshHealth, onClose }: Settin
                     <code className="text-[#48D9D0]">anthropic</code>, and add your{' '}
                     <code className="rounded bg-white/10 px-1.5 py-0.5 text-[#E8E7FF]">AI_API_KEY</code>.
                   </li>
-                  <li>Restart the FastAPI backend server and click Recheck above.</li>
+                  <li>Restart the FastAPI backend server (or redeploy on Vercel) and click Recheck above.</li>
                 </ol>
 
                 <pre className="overflow-x-auto rounded-xl border border-white/10 bg-[#090B10] p-3.5 text-xs text-[#E8E7FF]">
-{`# backend/.env example (OpenAI)
-AI_PROVIDER=openai
-AI_API_KEY=sk-your-key-here
-AI_MODEL=gpt-4o-mini
+{`# .env example (Google Gemini)
+AI_PROVIDER=gemini
+AI_API_KEY=AIza-your-key-here
+AI_MODEL=gemini-3.5-flash-lite
 
-# Or Google Gemini
-# AI_PROVIDER=gemini
-# AI_API_KEY=AIza-your-key-here
-# AI_MODEL=gemini-2.0-flash`}
+# Or OpenAI
+# AI_PROVIDER=openai
+# AI_API_KEY=sk-your-key-here
+# AI_MODEL=gpt-4o-mini`}
                 </pre>
               </div>
 
